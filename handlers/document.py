@@ -4,7 +4,8 @@
 """
 
 import os
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QTextEdit
+import html as html_module
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QTextEdit, QSizePolicy
 from PyQt5.QtGui import QFont
 
 from core.handler import BaseHandler
@@ -16,14 +17,35 @@ class DocumentHandler(BaseHandler):
     def handle(self, file_path: str) -> tuple:
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        text_edit = QTextEdit()
-        text_edit.setFont(QFont("Segoe UI", 10))
-        text_edit.setReadOnly(True)
+        layout.setContentsMargins(10, 10, 10, 10)
 
         text = self._extract_text(file_path)
-        text_edit.setPlainText(text)
+        
+        # Используем HTML для гарантированного отображения Unicode
+        escaped = html_module.escape(text)
+        html_content = f'''
+        <html>
+        <head>
+        <style>
+            body {{
+                font-family: "Segoe UI", Consolas, monospace;
+                font-size: 11pt;
+                background-color: #1e1e1e;
+                color: #d4d4d4;
+                padding: 8px;
+                line-height: 1.5;
+                white-space: pre-wrap;
+                word-wrap: break-word;
+            }}
+        </style>
+        </head>
+        <body>{escaped}</body>
+        </html>
+        '''
+        
+        text_edit = QTextEdit()
+        text_edit.setReadOnly(True)
+        text_edit.setHtml(html_content)
         text_edit.setStyleSheet("""
             QTextEdit {
                 background-color: #1e1e1e;
@@ -31,11 +53,14 @@ class DocumentHandler(BaseHandler):
                 border: 1px solid #333;
                 border-radius: 4px;
                 padding: 8px;
-                line-height: 1.5;
             }
         """)
 
         layout.addWidget(text_edit)
+
+        text_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
         return (os.path.basename(file_path), container)
 
     def _extract_text(self, file_path: str) -> str:

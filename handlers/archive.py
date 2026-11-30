@@ -8,7 +8,7 @@ import os
 import subprocess
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QListWidget, QListWidgetItem,
-    QPushButton, QFileDialog, QMessageBox
+    QPushButton, QFileDialog, QMessageBox, QSizePolicy
 )
 from PyQt5.QtGui import QFont
 from PyQt5.QtCore import Qt
@@ -46,7 +46,7 @@ class ArchiveHandler(BaseHandler):
     def handle(self, file_path: str) -> tuple:
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(10, 10, 10, 10)
 
         file_list = QListWidget()
         file_list.setFont(QFont("Consolas", 10))
@@ -104,6 +104,16 @@ class ArchiveHandler(BaseHandler):
         """)
         extract_btn.clicked.connect(lambda: self._extract(file_path, file_list))
         layout.addWidget(extract_btn)
+
+        # Размер по содержимому
+        container.setSizePolicy(
+            QSizePolicy.Fixed, QSizePolicy.Fixed
+        )
+        # Оцениваем размер
+        h = min(400, max(200, len(files) * 25 + 100))
+        container.setFixedHeight(h)
+        w = 500
+        container.setFixedWidth(w)
 
         return (os.path.basename(file_path), container)
 

@@ -1,5 +1,6 @@
 """
 Обработчик изображений: PNG, JPG, GIF, BMP, WEBP, SVG.
+Показывает изображение в оригинальном размере с прокруткой.
 """
 
 import os
@@ -17,23 +18,28 @@ class ImageHandler(BaseHandler):
         container = QWidget()
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
+        # Скролл для больших изображений
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea { background-color: #1e1e1e; border: none; }")
+        scroll.setStyleSheet("""
+            QScrollArea {
+                background-color: #1e1e1e;
+                border: none;
+            }
+        """)
 
         label = QLabel()
         label.setAlignment(Qt.AlignCenter)
 
         pixmap = QPixmap(file_path)
         if not pixmap.isNull():
-            max_w = 800
-            max_h = 600
-            scaled = pixmap.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            label.setPixmap(scaled)
+            label.setPixmap(pixmap)
         else:
             label.setText("Не удалось загрузить изображение")
 
         scroll.setWidget(label)
         layout.addWidget(scroll)
+
         return (os.path.basename(file_path), container)

@@ -2,15 +2,27 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
-dist/
-build/
 
 # PyInstaller
+build/
+dist/
 *.spec
 
-# Дистрибуция
+# Debug/Test
+debug_*.py
+debug_*.txt
+debug_*.log
+test_*.py
+test_*.txt
+*.log
+*.toc
+*.spec.bak
+
+# Large files
 *.zip
-dist_package/
+*.exe
+*.msi
+*.dmg
 
 # IDE
 .vscode/
@@ -21,3 +33,4 @@ dist_package/
 # OS
 .DS_Store
 Thumbs.db
+desktop.ini
