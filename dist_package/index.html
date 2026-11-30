@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OpenEverything — Универсальный просмотрщик файлов</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif;
+            background: #0d1117;
+            color: #c9d1d9;
+            min-height: 100vh;
+        }
+
+        /* Hero */
+        .hero {
+            text-align: center;
+            padding: 80px 20px 60px;
+            background: linear-gradient(135deg, #0d1117 0%, #161b22 50%, #0d1117 100%);
+            border-bottom: 1px solid #21262d;
+        }
+
+        .hero-badge {
+            display: inline-block;
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 20px;
+            padding: 6px 16px;
+            font-size: 13px;
+            color: #58a6ff;
+            margin-bottom: 24px;
+        }
+
+        .hero h1 {
+            font-size: 56px;
+            font-weight: 700;
+            background: linear-gradient(135deg, #58a6ff, #0e639c, #79c0ff);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 16px;
+        }
+
+        .hero p {
+            font-size: 20px;
+            color: #8b949e;
+            max-width: 600px;
+            margin: 0 auto 40px;
+            line-height: 1.6;
+        }
+
+        .download-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 12px;
+            background: linear-gradient(135deg, #238636, #2ea043);
+            color: #fff;
+            text-decoration: none;
+            padding: 18px 48px;
+            border-radius: 12px;
+            font-size: 20px;
+            font-weight: 600;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 20px rgba(35, 134, 54, 0.3);
+        }
+
+        .download-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 30px rgba(35, 134, 54, 0.5);
+            background: linear-gradient(135deg, #2ea043, #3fb950);
+        }
+
+        .download-info {
+            margin-top: 16px;
+            font-size: 14px;
+            color: #484f58;
+        }
+
+        /* Features */
+        .features {
+            max-width: 1000px;
+            margin: 0 auto;
+            padding: 60px 20px;
+        }
+
+        .features h2 {
+            text-align: center;
+            font-size: 32px;
+            margin-bottom: 40px;
+            color: #e6edf3;
+        }
+
+        .features-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 20px;
+        }
+
+        .feature-card {
+            background: #161b22;
+            border: 1px solid #21262d;
+            border-radius: 12px;
+            padding: 24px;
+            transition: border-color 0.3s;
+        }
+
+        .feature-card:hover {
+            border-color: #58a6ff;
+        }
+
+        .feature-icon {
+            font-size: 32px;
+            margin-bottom: 12px;
+        }
+
+        .feature-card h3 {
+            font-size: 18px;
+            color: #e6edf3;
+            margin-bottom: 8px;
+        }
+
+        .feature-card p {
+            font-size: 14px;
+            color: #8b949e;
+            line-height: 1.6;
+        }
+
+        .formats {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 12px;
+        }
+
+        .format-tag {
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 3px 8px;
+            font-size: 11px;
+            font-family: 'Consolas', monospace;
+            color: #79c0ff;
+        }
+
+        /* How it works */
+        .how-it-works {
+            background: #161b22;
+            border-top: 1px solid #21262d;
+            border-bottom: 1px solid #21262d;
+            padding: 60px 20px;
+        }
+
+        .how-it-works h2 {
+            text-align: center;
+            font-size: 32px;
+            margin-bottom: 40px;
+            color: #e6edf3;
+        }
+
+        .steps {
+            display: flex;
+            justify-content: center;
+            gap: 40px;
+            max-width: 800px;
+            margin: 0 auto;
+            flex-wrap: wrap;
+        }
+
+        .step {
+            text-align: center;
+            flex: 1;
+            min-width: 200px;
+        }
+
+        .step-num {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 48px;
+            height: 48px;
+            background: #238636;
+            border-radius: 50%;
+            font-size: 20px;
+            font-weight: 700;
+            color: #fff;
+            margin-bottom: 16px;
+        }
+
+        .step h3 {
+            font-size: 18px;
+            margin-bottom: 8px;
+            color: #e6edf3;
+        }
+
+        .step p {
+            font-size: 14px;
+            color: #8b949e;
+        }
+
+        /* Footer */
+        footer {
+            text-align: center;
+            padding: 40px 20px;
+            color: #484f58;
+            font-size: 14px;
+        }
+
+        footer a {
+            color: #58a6ff;
+            text-decoration: none;
+        }
+
+        @media (max-width: 600px) {
+            .hero h1 { font-size: 36px; }
+            .hero p { font-size: 16px; }
+            .download-btn { font-size: 16px; padding: 14px 32px; }
+        }
+    </style>
+</head>
+<body>
+
+    <section class="hero">
+        <div class="hero-badge">🚀 Версия 1.0 — Бесплатно</div>
+        <h1>OpenEverything</h1>
+        <p>Одна программа для всех файлов. ZIP, RAR, 7Z, PNG, JPG, PY, JS, DOCX, MP3 и 200+ форматов — перетащи и открой.</p>
+        <a href="OpenEverything.exe" class="download-btn" id="downloadBtn">
+            <span>⬇</span> Скачать бесплатно
+        </a>
+        <div class="download-info">Windows 10/11 • ~51 МБ • Без установки антивируса</div>
+    </section>
+
+    <section class="features">
+        <h2>Поддерживаемые форматы</h2>
+        <div class="features-grid">
+            <div class="feature-card">
+                <div class="feature-icon">📦</div>
+                <h3>Архивы</h3>
+                <p>Просмотр содержимого и распаковка</p>
+                <div class="formats">
+                    <span class="format-tag">ZIP</span>
+                    <span class="format-tag">RAR</span>
+                    <span class="format-tag">7Z</span>
+                    <span class="format-tag">TAR</span>
+                    <span class="format-tag">GZ</span>
+                    <span class="format-tag">BZ2</span>
+                    <span class="format-tag">XZ</span>
+                </div>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🖼️</div>
+                <h3>Изображения</h3>
+                <p>Просмотр в оригинальном размере</p>
+                <div class="formats">
+                    <span class="format-tag">PNG</span>
+                    <span class="format-tag">JPG</span>
+                    <span class="format-tag">GIF</span>
+                    <span class="format-tag">BMP</span>
+                    <span class="format-tag">WEBP</span>
+                    <span class="format-tag">SVG</span>
+                </div>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">💻</div>
+                <h3>Код</h3>
+                <p>Все языки с моноширинным шрифтом</p>
+                <div class="formats">
+                    <span class="format-tag">PY</span>
+                    <span class="format-tag">JS</span>
+                    <span class="format-tag">HTML</span>
+                    <span class="format-tag">CSS</span>
+                    <span class="format-tag">JSON</span>
+                    <span class="format-tag">XML</span>
+                    <span class="format-tag">JAVA</span>
+                    <span class="format-tag">C++</span>
+                    <span class="format-tag">GO</span>
+                    <span class="format-tag">RUST</span>
+                </div>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">📝</div>
+                <h3>Документы</h3>
+                <p>Извлечение текста</p>
+                <div class="formats">
+                    <span class="format-tag">TXT</span>
+                    <span class="format-tag">DOCX</span>
+                    <span class="format-tag">CSV</span>
+                    <span class="format-tag">MD</span>
+                    <span class="format-tag">LOG</span>
+                </div>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🎵</div>
+                <h3>Аудио</h3>
+                <p>Воспроизведение + метаданные</p>
+                <div class="formats">
+                    <span class="format-tag">MP3</span>
+                    <span class="format-tag">WAV</span>
+                    <span class="format-tag">OGG</span>
+                    <span class="format-tag">FLAC</span>
+                    <span class="format-tag">AAC</span>
+                </div>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">✨</div>
+                <h3>Возможности</h3>
+                <p>Drag & Drop, история, тёмная тема</p>
+                <div class="formats">
+                    <span class="format-tag">Бесплатно</span>
+                    <span class="format-tag">Без рекламы</span>
+                    <span class="format-tag">Open Source</span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="how-it-works">
+        <h2>Как использовать</h2>
+        <div class="steps">
+            <div class="step">
+                <div class="step-num">1</div>
+                <h3>Скачай</h3>
+                <p>Нажми кнопку «Скачать бесплатно»</p>
+            </div>
+            <div class="step">
+                <div class="step-num">2</div>
+                <h3>Открой</h3>
+                <p>Двойной клик по .exe файлу</p>
+            </div>
+            <div class="step">
+                <div class="step-num">3</div>
+                <h3>Перетащи</h3>
+                <p>Кидай любой файл в окно — он откроется</p>
+            </div>
+        </div>
+    </section>
+
+    <footer>
+        <p>OpenEverything v1.0 • 2026 • Сделано с ❤️ для всего человечества</p>
+    </footer>
+
+</body>
+</html>

@@ -1,0 +1,7 @@
+PyQt5>=5.15
+rarfile>=4.0
+Pillow>=10.0
+python-docx>=0.8.11
+mutagen>=1.46
+python-vlc>=3.0
+chardet>=5.0
