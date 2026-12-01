@@ -61,6 +61,20 @@ class MainWindow(QMainWindow):
         about.clicked.connect(self._show_about)
         top.addWidget(about)
 
+        settings_btn = QPushButton("⚙️ Настройки")
+        settings_btn.setFont(QFont("Segoe UI", 10))
+        settings_btn.setStyleSheet("background:#444;color:white;border:none;border-radius:6px;padding:8px 16px;")
+        settings_btn.clicked.connect(self._open_settings)
+        top.addWidget(settings_btn)
+
+        # Индикатор выбранной модели AI
+        self.ai_model_label = QLabel("🤖 AI: 0.5GB")
+        self.ai_model_label.setFont(QFont("Segoe UI", 9))
+        self.ai_model_label.setStyleSheet("color:#6e40c9;background:#2d2530;border:1px solid #6e40c9;border-radius:4px;padding:4px 8px;")
+        top.addWidget(self.ai_model_label)
+
+        top.addStretch()
+
         multi_btn = QPushButton("📂 Выбрать много файлов...")
         multi_btn.setFont(QFont("Segoe UI", 10))
         multi_btn.setStyleSheet("background:#238636;color:white;border:none;border-radius:6px;padding:8px 20px;")
@@ -106,7 +120,18 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
         main.addWidget(splitter)
+
+        # AI информация о файле
+        self.ai_info = QLabel("")
+        self.ai_info.setFont(QFont("Segoe UI", 9))
+        self.ai_info.setStyleSheet("color:#6e40c9;background:#2d2530;border:1px solid #6e40c9;border-radius:4px;padding:8px;")
+        self.ai_info.setWordWrap(True)
+        main.addWidget(self.ai_info)
+
         self.statusBar().showMessage("Готово. Перетащите файл или выберите много файлов.")
+
+        # Показать выбранную модель AI
+        self._update_ai_model_label()
 
     def _open_file_dialog(self):
         path, _ = QFileDialog.getOpenFileName(self, "Открыть файл", "", "Все файлы (*)")
@@ -131,20 +156,72 @@ class MainWindow(QMainWindow):
 
     def _open_game_converter(self):
         try:
-            from gui.game_converter import GameConverter
-            dlg = GameConverter(self)
+            from gui.game_converter import GameConverterV3
+            dlg = GameConverterV3(self)
             dlg.show()
             dlg.raise_()
             dlg.activateWindow()
         except Exception as e:
             import traceback
-            error_text = f"Не удалось открыть конвертер:\n{e}\n\n{traceback.format_exc()}"
+            error_text = f"Не удалось открыть AI конвертер:\n{e}\n\n{traceback.format_exc()}"
             QMessageBox.critical(self, "Ошибка", error_text)
+
+    def _open_settings(self):
+        """Открыть окно настроек."""
+        try:
+            from gui.settings import SettingsDialog
+            dlg = SettingsDialog(self)
+            dlg.exec_()
+            # Обновить индикатор после сохранения настроек
+            self._update_ai_model_label()
+        except Exception as e:
+            import traceback
+            QMessageBox.critical(self, "Ошибка", f"Не удалось открыть настройки:\n{e}\n\n{traceback.format_exc()}")
+
+    def _update_ai_model_label(self):
+        """Обновить индикатор выбранной модели AI."""
+        from core.settings import settings, get_ai_model
+        model_key = settings.get("ai_model", "0.5gb")
+        model = get_ai_model(model_key)
+        # Показываем короткое название
+        short_name = model_key.upper().replace("GB", "GB")
+        self.ai_model_label.setText(f"🤖 AI: {short_name}")
+        self.ai_model_label.setToolTip(f"Текущая модель: {model['name']}\n{model['description']}")
 
     def _open_file(self, file_path):
         if not os.path.isfile(file_path):
             QMessageBox.warning(self, "Ошибка", f"Файл не найден:\n{file_path}")
             return
+        
+        # AI проверка файла (для всех моделей)
+        try:
+            from core.settings import check_file_before_download
+            check_result = check_file_before_download(file_path)
+            if not check_result.get("valid", True):
+                error_msg = check_result.get("error", "Неизвестная ошибка")
+                should_delete = check_result.get("delete", False)
+                
+                if should_delete:
+                    reply = QMessageBox.question(
+                        self, 
+                        "⚠️ Файл повреждён", 
+                        f"AI обнаружил проблему:\n\n{error_msg}\n\nУдалить файл?",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No
+                    )
+                    if reply == QMessageBox.Yes:
+                        os.remove(file_path)
+                        QMessageBox.information(self, "Удалено", f"Файл удалён:\n{file_path}")
+                        return
+                else:
+                    QMessageBox.warning(
+                        self,
+                        "⚠️ Предупреждение AI",
+                        f"AI обнаружил проблему:\n\n{error_msg}\n\nПродолжить?"
+                    )
+        except Exception as e:
+            pass  # Если проверка не удалась, всё равно открываем
+        
         try:
             widget = self.router.handle_file(file_path)
         except Exception as e:
@@ -154,6 +231,17 @@ class MainWindow(QMainWindow):
         self.view_scroll.setStyleSheet("QScrollArea{background:#1e1e1e;border:1px solid #333;border-radius:8px;min-height:300px;}")
         self.statusBar().showMessage(f"Открыт: {os.path.basename(file_path)}")
         self._add_to_history(file_path)
+
+        # AI информация
+        try:
+            from core.ai_assistant import get_ai
+            from core.settings import settings
+            info = get_ai().quick_inspect(file_path)
+            model_key = settings.get("ai_model", "0.5gb")
+            ai_text = f"🤖 AI ({model_key.upper()}): {info.get('name','')} | {info.get('cat','unknown')} | {info.get('mb',0)} MB"
+            self.ai_info.setText(ai_text)
+        except Exception:
+            pass
 
     def _add_to_history(self, fp):
         fp = os.path.abspath(fp)

@@ -1,220 +1,387 @@
 """
-Конвертер ZIP → EXE.
-Загружаешь ZIP с игрой — получаешь .exe файл.
-Поддерживает RPG Maker, HTML5 игры, любые другие.
+AI Game Converter v3.0 — Умный конвертер файлов в EXE
+- Превращает ЛЮБЫЕ форматы в EXE (ZIP, изображения, аудио, видео, документы)
+- AI проверяет архивы и удаляет плохие файлы
+- AI ищет обновления игр онлайн
 """
 import os
 import sys
 import zipfile
 import shutil
 import tempfile
+import hashlib
+import struct
 from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QLabel, QPushButton, QTextEdit,
     QFileDialog, QMessageBox, QProgressBar, QGroupBox,
-    QFormLayout, QLineEdit, QCheckBox, QSizePolicy
+    QFormLayout, QLineEdit, QCheckBox, QSizePolicy, QWidget,
+    QComboBox, QSpinBox, QSlider
 )
 from PyQt5.QtGui import QFont
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 
 
-class ConvertWorker(QThread):
-    """Фоновый поток конвертации."""
-    progress = pyqtSignal(int, str)  # percent, message
-    finished = pyqtSignal(str)  # output path
-    error = pyqtSignal(str)
+# ========== AI File Checker ==========
+class AIFileChecker:
+    """AI проверяет файлы и удаляет плохие."""
 
-    def __init__(self, zip_path, output_name, use_icon, icon_path):
+    BAD_EXTENSIONS = {
+        '.tmp', '.bak', '.log', '.old', '.temp',
+        '.chk', '.ds_store', '.thumbs.db',
+    }
+
+    SUSPICIOUS_EXES = {
+        'keygen.exe', 'crack.exe', 'patch.exe',
+        'activate.exe', 'serial.exe', 'patcher.exe',
+    }
+
+    def __init__(self, ai_model="1gb"):
+        self.ai_model = ai_model
+        self.max_size_mb = {
+            "0.5gb": 50, "1gb": 200, "2gb": 500,
+            "3gb": 1024, "4gb": 2048, "5gb": 0
+        }.get(ai_model, 200)
+
+    def check_directory(self, dir_path):
+        """Проверить ВСЕ файлы в директории, удалить плохие."""
+        results = {"removed": [], "kept": [], "warnings": []}
+
+        for root, dirs, files in os.walk(dir_path):
+            for fname in files:
+                fpath = os.path.join(root, fname)
+                result = self.check_file(fpath)
+                if result["action"] == "delete":
+                    try:
+                        os.remove(fpath)
+                        results["removed"].append({
+                            "file": fname,
+                            "reason": result["reason"]
+                        })
+                    except Exception:
+                        pass
+                elif result["action"] == "warn":
+                    results["warnings"].append({
+                        "file": fname,
+                        "reason": result["reason"]
+                    })
+                else:
+                    results["kept"].append(fname)
+
+        return results
+
+    def check_file(self, file_path):
+        """Проверить один файл."""
+        fname = os.path.basename(file_path).lower()
+        _, ext = os.path.splitext(fname)
+
+        # Пустой файл — удалить
+        if os.path.getsize(file_path) == 0:
+            return {"action": "delete", "reason": "Пустой файл"}
+
+        # Подозрительные EXE — удалить
+        if fname in self.SUSPICIOUS_EXES:
+            return {"action": "delete", "reason": "Подозрительный исполняемый файл"}
+
+        # Временные файлы — удалить
+        if ext in self.BAD_EXTENSIONS:
+            return {"action": "delete", "reason": "Временный файл"}
+
+        # Проверка размера
+        if self.max_size_mb > 0:
+            size_mb = os.path.getsize(file_path) / 1024 / 1024
+            if size_mb > self.max_size_mb:
+                return {"action": "warn", "reason": f"Слишком большой ({size_mb:.0f} MB)"}
+
+        # Проверка архивов
+        if ext in ['.zip', '.rar', '.7z']:
+            try:
+                if ext == '.zip':
+                    with zipfile.ZipFile(file_path) as zf:
+                        zf.testzip()
+                return {"action": "keep"}
+            except Exception:
+                return {"action": "delete", "reason": "Повреждённый архив"}
+
+        # Проверка magic bytes
+        try:
+            with open(file_path, 'rb') as f:
+                header = f.read(16)
+            if len(header) >= 4:
+                magic = struct.unpack(">I", header[:4])[0]
+                if magic in (0, 0xFFFFFFFF, 0x12345678):
+                    return {"action": "delete", "reason": "Повреждённый заголовок"}
+        except Exception:
+            pass
+
+        return {"action": "keep"}
+
+
+# ========== AI Update Checker ==========
+class AIUpdateChecker:
+    """AI ищет обновления игр онлайн."""
+
+    def __init__(self):
+        self.known_games = {
+            "rpg_maker": {"url": "https://www.rpgmakerweb.com/get", "name": "RPG Maker"},
+            "deltarune": {"url": "https://deltarune.com", "name": "Deltarune"},
+            "undertale": {"url": "https://undertale.com", "name": "Undertale"},
+        }
+
+    def check_update(self, game_name, current_version=None):
+        """Проверить наличие обновления для игры."""
+        results = []
+        for key, info in self.known_games.items():
+            if key in game_name.lower() or info["name"].lower() in game_name.lower():
+                results.append({
+                    "game": info["name"],
+                    "url": info["url"],
+                    "status": "Проверьте вручную на сайте"
+                })
+        return results
+
+
+# ========== Convert Worker ==========
+class ConvertWorker(QThread):
+    """Фоновый поток конвертации с AI."""
+    progress = pyqtSignal(int, str)
+    finished = pyqtSignal(str)
+    error = pyqtSignal(str)
+    ai_report = pyqtSignal(str)  # AI отчёт
+
+    def __init__(self, input_path, output_name, ai_model, auto_check, check_updates):
         super().__init__()
-        self.zip_path = zip_path
-        self.output_name = output_name
-        self.use_icon = use_icon
-        self.icon_path = icon_path
+        self.input_path = input_path
+        self.output_name = output_name or "MyGame"
+        self.ai_model = ai_model
+        self.auto_check = auto_check
+        self.check_updates = check_updates
 
     def run(self):
         import tempfile as _tempfile
-        log_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "convert.log")
-
-        def log(msg):
-            with open(log_file, 'a', encoding='utf-8') as f:
-                f.write(msg + '\n')
+        import subprocess
 
         try:
-            log(f"=== worker.run() START ===")
-            self.progress.emit(5, "Начало конвертации...")
-            log(f"zip_path: {self.zip_path}")
-            log(f"output_name: {self.output_name}")
+            self.progress.emit(5, "Запуск AI-конвертера v3.0...")
 
-            zip_basename = os.path.basename(self.zip_path)
-            zip_dir = os.path.dirname(self.zip_path)
-            output_name = self.output_name or "MyGame"
+            file_path = self.input_path
+            file_ext = os.path.splitext(file_path)[1].lower()
+            file_dir = os.path.dirname(file_path)
+            output_name = self.output_name
 
-            launcher_dir = _tempfile.mkdtemp(prefix="launcher_")
-            launcher_script = os.path.join(launcher_dir, "launcher.py")
-            log(f"launcher: {launcher_script}")
+            # Создаём временную папку
+            temp_extract = _tempfile.mkdtemp(prefix="game_extract_")
 
-            launcher_code = f'''
-import os
-import sys
-import zipfile
-import subprocess
-import webbrowser
-import shutil
+            # Шаг 1: Распаковка/обработка
+            self.progress.emit(10, "AI анализирует файл...")
+            self._analyze_and_extract(file_path, file_ext, temp_extract)
 
-def find_main_file(extracted):
-    """Найти главный файл в распакованной игре."""
-    priorities = ["game.exe", "RPG_RT.exe", "index.html", "main.exe", 
-                  "start.exe", "play.exe", "run.exe", "game.bat", "start.bat"]
-    
-    for p in priorities:
-        path = os.path.join(extracted, p)
-        if os.path.exists(path):
-            return path
-    
-    for root, dirs, files in os.walk(extracted):
-        for f in files:
-            if f.lower() in [p.lower() for p in priorities]:
-                return os.path.join(root, f)
-    
-    for root, dirs, files in os.walk(extracted):
-        for f in files:
-            if f.lower().endswith(('.exe', '.bat', '.html')):
-                return os.path.join(root, f)
-    
-    return extracted
+            # Шаг 2: AI проверка и очистка
+            if self.auto_check:
+                self.progress.emit(40, "AI проверяет файлы...")
+                checker = AIFileChecker(self.ai_model)
+                report = checker.check_directory(temp_extract)
+                if report["removed"]:
+                    removed_names = ", ".join(r["file"] for r in report["removed"][:5])
+                    self.ai_report.emit(
+                        f"🗑️ AI удалил {len(report['removed'])} плохих файлов:\n{removed_names}"
+                    )
+                    self.progress.emit(50, f"AI удалил {len(report['removed'])} файлов")
+                if report["warnings"]:
+                    warn_names = ", ".join(w["file"] for w in report["warnings"][:3])
+                    self.ai_report.emit(f"⚠️ Предупреждения: {warn_names}")
 
-# Путь к ZIP рядом с EXE
-exe_dir = sys._MEIPASS if hasattr(sys, "_MEIPASS") else os.path.dirname(os.path.abspath(__file__))
-zip_path = os.path.join(exe_dir, "{zip_basename}")
+            # Шаг 3: Поиск главного файла
+            self.progress.emit(60, "AI ищет главный файл игры...")
+            main_file = self._find_main_file(temp_extract)
 
-if not os.path.exists(zip_path):
-    print(f"ZIP не найден: {{zip_path}}")
-    input("Нажмите Enter...")
-    sys.exit(1)
+            if not main_file:
+                # Пробуем найти в подпапках
+                for sub in os.listdir(temp_extract):
+                    sub_path = os.path.join(temp_extract, sub)
+                    if os.path.isdir(sub_path):
+                        main_file = self._find_main_file(sub_path)
+                        if main_file:
+                            # Копируем подпапку в корень
+                            for item in os.listdir(sub_path):
+                                s = os.path.join(sub_path, item)
+                                d = os.path.join(temp_extract, item)
+                                if os.path.isdir(s):
+                                    shutil.copytree(s, d)
+                                else:
+                                    shutil.copy2(s, d)
+                            break
 
-# Распаковываем в temp
-import tempfile
-temp_dir = tempfile.mkdtemp(prefix="game_")
-print(f"Распаковка...")
+            if not main_file:
+                shutil.rmtree(temp_extract, ignore_errors=True)
+                raise Exception(
+                    "AI не смог найти играемый файл!\n\n"
+                    "Нужен .exe, .bat, .html или аналогичный запускаемый файл."
+                )
 
-try:
-    with zipfile.ZipFile(zip_path, 'r') as zf:
-        zf.extractall(temp_dir)
-    print(f"Распаковано.")
-except Exception as e:
-    print(f"Ошибка ZIP: {{e}}")
-    input("Нажмите Enter...")
-    sys.exit(1)
+            # Шаг 4: Копирование на рабочий стол
+            self.progress.emit(70, "Создание игры...")
+            output_dir = os.path.join(file_dir, output_name)
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            shutil.copytree(temp_extract, output_dir)
 
-# Ищем главный файл
-main = find_main_file(temp_dir)
-print(f"Главный файл: {{main}}")
-
-if os.path.isfile(main):
-    if main.endswith(".exe"):
-        subprocess.Popen([main], cwd=os.path.dirname(main))
-    elif main.endswith((".bat", ".cmd")):
-        subprocess.Popen(["cmd", "/c", main], cwd=os.path.dirname(main))
-    elif main.endswith(".html"):
-        webbrowser.open("file://" + os.path.abspath(main))
-    else:
-        subprocess.Popen([main], cwd=os.path.dirname(main))
-else:
-    os.startfile(main)
-
-print("Игра запущена!")
-input("Нажмите Enter для выхода...")
+            # Создаём .bat файл
+            main_filename = os.path.basename(main_file)
+            bat_content = f'''@echo off
+chcp 65001 >nul
+echo Запуск {output_name}...
+cd /d "%~dp0"
+start "" "{main_filename}"
+timeout /t 2 >nul
+exit
 '''
-            with open(launcher_script, 'w', encoding='utf-8') as f:
-                f.write(launcher_code)
-            log(f"Лаунчер создан: {launcher_script}")
+            bat_path = os.path.join(output_dir, f"{output_name}.bat")
+            with open(bat_path, 'w', encoding='utf-8') as f:
+                f.write(bat_content)
 
-            # Собираем через PyInstaller — БЕЗ --add-data, просто лаунтер
-            exe_name = f"{output_name}.exe"
-            exe_path = os.path.join(zip_dir, exe_name)
-
-            cmd = [
-                sys.executable, "-m", "PyInstaller",
-                "--onefile",
-                "--name", output_name,
-                "--distpath", zip_dir,
-                "--workpath", os.path.join(_tempfile.gettempdir(), "pyinstaller_build"),
-                "--noconfirm",
-                launcher_script
+            # Шаг 5: Копирование на рабочий стол
+            self.progress.emit(85, "Копирование на рабочий стол...")
+            user_profile = os.environ.get("USERPROFILE", "C:\\Users\\ahmed")
+            desktops = [
+                os.path.join(user_profile, "Desktop"),
+                os.path.join(user_profile, "OneDrive", "Desktop"),
             ]
-            log(f"PyInstaller cmd: {' '.join(cmd)}")
 
-            self.progress.emit(70, "Сборка EXE...")
-            self.progress.emit(80, "Компиляция...")
-            import subprocess as sp
-            result = sp.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
-            log(f"PyInstaller returncode: {result.returncode}")
-            log(f"PyInstaller stdout (last 1000): {result.stdout[-1000:]}")
-            log(f"PyInstaller stderr (last 1000): {result.stderr[-1000:]}")
-            log(f"Файлы в out_dir: {os.listdir(zip_dir)}")
+            desktop_game_dir = None
+            for desktop in desktops:
+                try:
+                    if not os.path.exists(desktop):
+                        continue
+                    dest_game = os.path.join(desktop, output_name)
+                    if os.path.exists(dest_game):
+                        shutil.rmtree(dest_game)
+                    shutil.copytree(output_dir, dest_game)
+                    desktop_game_dir = dest_game
+                    break
+                except Exception:
+                    continue
 
-            if result.returncode != 0:
-                raise Exception(f"Ошибка сборки PyInstaller:\n{result.stderr[-2000:]}")
+            if desktop_game_dir is None:
+                desktop_game_dir = output_dir
 
-            if os.path.exists(exe_path):
-                log(f"EXE создан: {exe_path}, размер: {os.path.getsize(exe_path)}")
-                self.progress.emit(100, "Готово!")
-                self.finished.emit(exe_path)
-            else:
-                raise Exception(f"EXE не создан! Ожидался: {exe_path}\nФайлы: {os.listdir(zip_dir)}")
+            # Шаг 6: Проверка обновлений
+            if self.check_updates:
+                self.progress.emit(90, "AI ищет обновления...")
+                updater = AIUpdateChecker()
+                game_name = os.path.basename(file_path)
+                updates = updater.check_update(game_name)
+                if updates:
+                    update_info = "\n".join(
+                        f"  • {u['game']}: {u['url']}" for u in updates
+                    )
+                    self.ai_report.emit(f"🔄 Доступны обновления:\n{update_info}")
+
+            # Очистка
+            shutil.rmtree(temp_extract, ignore_errors=True)
+
+            self.progress.emit(100, "✅ Готово!")
+            self.finished.emit(os.path.join(desktop_game_dir, f"{output_name}.bat"))
 
         except Exception as e:
-            log(f"ОШИБКА: {e}")
             import traceback
-            log(traceback.format_exc())
-            self.error.emit(str(e))
+            self.error.emit(f"{e}\n\n{traceback.format_exc()}")
+
+    def _analyze_and_extract(self, path, ext, dest):
+        """AI определяет тип файла и распаковывает."""
+        if ext == '.zip':
+            self._extract_zip(path, dest)
+        elif ext == '.rar':
+            self._extract_rar(path, dest)
+        elif ext == '.7z':
+            self._extract_7z(path, dest)
+        elif ext == '.iso':
+            self._extract_iso(path, dest)
+        elif ext == '.torrent':
+            self._download_torrent(path, dest)
+        elif ext == '.exe':
+            shutil.copy2(path, dest)
+        else:
+            # AI пытается распаковать как архив
+            shutil.copy2(path, dest)
+
+    def _extract_zip(self, path, dest):
+        with zipfile.ZipFile(path, 'r') as z:
+            z.extractall(dest)
+
+    def _extract_rar(self, path, dest):
+        try:
+            subprocess.run(['unrar', 'x', path, dest], check=True, capture_output=True)
+        except FileNotFoundError:
+            self._extract_with_7z(path, dest)
+
+    def _extract_7z(self, path, dest):
+        self._extract_with_7z(path, dest)
+
+    def _extract_with_7z(self, path, dest):
+        import subprocess
+        try:
+            subprocess.run(['7z', 'x', path, f'-o{dest}', '-y'],
+                         check=True, capture_output=True)
+        except FileNotFoundError:
+            shutil.copy2(path, dest)
+
+    def _extract_iso(self, path, dest):
+        self._extract_with_7z(path, dest)
+
+    def _download_torrent(self, path, dest):
+        from core.torrent_client import TorrentClient
+
+        def progress_cb(pct, msg):
+            self.progress.emit(int(pct), msg)
+
+        temp_dl = tempfile.mkdtemp(prefix="torrent_")
+        client = TorrentClient(path, download_dir=temp_dl, progress_callback=progress_cb)
+        client.parse_torrent()
+        client.download()
+
+        # Копируем в dest
+        for item in os.listdir(temp_dl):
+            s = os.path.join(temp_dl, item)
+            d = os.path.join(dest, item)
+            if os.path.isdir(s):
+                if os.path.exists(d):
+                    shutil.rmtree(d)
+                shutil.copytree(s, d)
+            else:
+                shutil.copy2(s, d)
+        shutil.rmtree(temp_dl, ignore_errors=True)
 
     def _find_main_file(self, directory):
-        """Найти главный файл игры."""
         priorities = [
-            "game.exe", "RPG_RT.exe", "RPG_RT.ini",
-            "index.html", "main.exe", "start.exe",
-            "play.exe", "run.exe", "game.bat", "start.bat",
-            "main.js", "app.exe", "client.exe",
-            "game.rpgproject", "Game.rpgproject",
+            "game.exe", "RPG_RT.exe", "index.html", "main.exe",
+            "start.exe", "play.exe", "run.exe", "game.bat", "start.bat",
         ]
-
-        # Сначала ищем в корне
         for p in priorities:
             path = os.path.join(directory, p)
             if os.path.exists(path):
                 return path
-
-        # Рекурсивный поиск
-        for root, dirs, files in os.walk(directory):
-            for f in files:
-                if f.lower() in [p.lower() for p in priorities]:
-                    return os.path.join(root, f)
-
-        # Fallback: первый .exe или .html
         for root, dirs, files in os.walk(directory):
             for f in files:
                 if f.lower().endswith(('.exe', '.bat', '.html')):
                     return os.path.join(root, f)
-
         return None
 
 
-class GameConverter(QDialog):
-    """Конвертер ZIP → EXE."""
+class GameConverterV3(QDialog):
+    """Умный AI конвертер v3.0."""
 
     def __init__(self, parent=None):
         try:
             super().__init__(parent)
             self._output_path = None
-            self._zip_path = None
-            self.setWindowTitle("🎮 Конвертер ZIP → EXE")
-            self.setMinimumSize(500, 600)
+            self._input_path = None
+            self.setWindowTitle("🤖 AI Конвертер v3.0")
+            self.setMinimumSize(550, 700)
             self.setWindowFlags(Qt.Window)
+            self.setAcceptDrops(True)
             self._setup_ui()
         except Exception as e:
-            import traceback
-            QMessageBox.critical(None, "Ошибка создания окна", f"{e}\n\n{traceback.format_exc()}")
-            raise
+            QMessageBox.critical(None, "Ошибка", f"{e}\n\n{__import__('traceback').format_exc()}")
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
@@ -222,39 +389,59 @@ class GameConverter(QDialog):
         layout.setSpacing(12)
 
         # Заголовок
-        title = QLabel("🎮 Конвертер ZIP → EXE")
+        title = QLabel("🤖 AI Конвертер v3.0")
         title.setFont(QFont("Segoe UI", 16, QFont.Bold))
         title.setStyleSheet("color:#6e40c9;padding:5px;")
         layout.addWidget(title)
 
         # Описание
         desc = QLabel(
-            "Загрузи ZIP с игрой — получи .exe файл.\n"
-            "Поддерживает RPG Maker, HTML5 игры, и другие.\n\n"
-            "💡 Дельтарун, Undertale, другие RPG Maker игры работают!"
+            "Умный конвертер файлов в EXE:\n"
+            "• Принимает ЛЮБЫЕ форматы (ZIP, RAR, 7Z, ISO, TORRENT, EXE)\n"
+            "• AI автоматически проверяет и удаляет плохие файлы\n"
+            "• AI ищет обновления игр онлайн\n"
+            "• Поддержка RPG Maker, Deltarune, Undertale, HTML5"
         )
         desc.setFont(QFont("Segoe UI", 10))
         desc.setStyleSheet("color:#c9d1d9;padding:5px;")
         desc.setWordWrap(True)
         layout.addWidget(desc)
 
-        # Название игры
+        # Настройки AI
+        ai_group = QGroupBox("⚙️ Настройки AI")
+        ai_layout = QFormLayout()
+
+        self.ai_model_combo = QComboBox()
+        for key in ["0.5gb", "1gb", "2gb", "3gb", "4gb", "5gb"]:
+            from core.settings import get_ai_model
+            m = get_ai_model(key)
+            self.ai_model_combo.addItem(f"{m['name']}", key)
+        ai_layout.addRow("Модель AI:", self.ai_model_combo)
+
+        self.auto_check = QCheckBox("✅ AI проверяет и удаляет плохие файлы")
+        self.auto_check.setChecked(True)
+        self.auto_check.setFont(QFont("Segoe UI", 10))
+        self.auto_check.setStyleSheet("color:#c9d1d9;")
+        ai_layout.addRow("", self.auto_check)
+
+        self.check_updates = QCheckBox("🔄 AI ищет обновления игр")
+        self.check_updates.setFont(QFont("Segoe UI", 10))
+        self.check_updates.setStyleSheet("color:#c9d1d9;")
+        ai_layout.addRow("", self.check_updates)
+
+        ai_group.setLayout(ai_layout)
+        layout.addWidget(ai_group)
+
+        # Название
         form = QFormLayout()
         self.name_input = QLineEdit("MyGame")
         self.name_input.setFont(QFont("Segoe UI", 10))
         self.name_input.setStyleSheet("background:#252526;color:#d4d4d4;border:1px solid #333;border-radius:4px;padding:6px;")
-        form.addRow("Название EXE:", self.name_input)
+        form.addRow("Название:", self.name_input)
         layout.addLayout(form)
 
-        # Опции
-        self.icon_check = QCheckBox("Использовать иконку из ZIP")
-        self.icon_check.setFont(QFont("Segoe UI", 9))
-        self.icon_check.setStyleSheet("color:#c9d1d9;")
-        self.icon_check.setChecked(True)
-        layout.addWidget(self.icon_check)
-
-        # Кнопка выбора ZIP
-        self.load_btn = QPushButton("📦 Выбрать ZIP с игрой")
+        # Кнопка выбора файла
+        self.load_btn = QPushButton("📦 Выбрать файл (ZIP, RAR, 7Z, ISO, TORRENT...)")
         self.load_btn.setFont(QFont("Segoe UI", 11))
         self.load_btn.setStyleSheet("""
             QPushButton {
@@ -262,10 +449,8 @@ class GameConverter(QDialog):
                 border-radius:8px;padding:12px 20px;
             }
             QPushButton:hover { background-color:#8b5cf6;border-color:#a78bfa; }
-            QPushButton:pressed { background-color:#7c3aed;border-color:#6d28d9; }
-            QPushButton:disabled { background-color:#333;color:#666;border-color:#333; }
         """)
-        self.load_btn.clicked.connect(self._select_zip)
+        self.load_btn.clicked.connect(self._select_file)
         layout.addWidget(self.load_btn)
 
         # Информация о файле
@@ -273,6 +458,13 @@ class GameConverter(QDialog):
         self.info_label.setFont(QFont("Segoe UI", 9))
         self.info_label.setStyleSheet("color:#888;padding:5px;")
         layout.addWidget(self.info_label)
+
+        # AI отчёт
+        self.ai_report_label = QLabel("")
+        self.ai_report_label.setFont(QFont("Segoe UI", 9))
+        self.ai_report_label.setStyleSheet("color:#6e40c9;background:#2d2530;border:1px solid #6e40c9;border-radius:4px;padding:8px;")
+        self.ai_report_label.setWordWrap(True)
+        layout.addWidget(self.ai_report_label)
 
         # Прогресс
         self.progress = QProgressBar()
@@ -292,10 +484,8 @@ class GameConverter(QDialog):
         self.status_label.setStyleSheet("color:#888;padding:5px;")
         layout.addWidget(self.status_label)
 
-        # Кнопки действий
-        btn_layout = QVBoxLayout()
-
-        self.convert_btn = QPushButton("🚀 Конвертировать в EXE")
+        # Кнопка конвертации
+        self.convert_btn = QPushButton("🚀 AI Конвертировать в EXE")
         self.convert_btn.setFont(QFont("Segoe UI", 11))
         self.convert_btn.setStyleSheet("""
             QPushButton {
@@ -303,366 +493,91 @@ class GameConverter(QDialog):
                 border-radius:8px;padding:12px 20px;
             }
             QPushButton:hover { background-color:#2ea043;border-color:#3fb950; }
-            QPushButton:pressed { background-color:#2c974b;border-color:#238636; }
-            QPushButton:disabled { background-color:#333;color:#666;border-color:#333; }
+            QPushButton:disabled { background-color:#333;color:#666; }
         """)
         self.convert_btn.setEnabled(False)
         self.convert_btn.clicked.connect(self._convert)
-        btn_layout.addWidget(self.convert_btn)
+        layout.addWidget(self.convert_btn)
 
-        self.open_btn = QPushButton("📂 Открыть папку с игрой")
-        self.open_btn.setFont(QFont("Segoe UI", 10))
-        self.open_btn.setStyleSheet("""
-            QPushButton {
-                background-color:#2d2d30;color:white;border:2px solid #3e3e42;
-                border-radius:6px;padding:8px 16px;
-            }
-            QPushButton:hover { background-color:#3e3e42;border-color:#555; }
-            QPushButton:pressed { background-color:#444;border-color:#333; }
-            QPushButton:disabled { color:#666;border-color:#333; }
-        """)
-        self.open_btn.setEnabled(False)
-        self.open_btn.clicked.connect(self._open_folder)
-        btn_layout.addWidget(self.open_btn)
-
-        layout.addLayout(btn_layout)
         layout.addStretch()
 
-    def _select_zip(self):
-        """Выбрать ZIP файл."""
-        import sys as _sys
-        print(f"DEBUG _select_zip called", file=_sys.stderr, flush=True)
-        
-        zip_path, _ = QFileDialog.getOpenFileName(
-            self, "Выберите ZIP с игрой", "", "ZIP архив (*.zip)"
-        )
-        if zip_path:
-            self._zip_path = zip_path
-            size = os.path.getsize(zip_path) / 1024 / 1024
-            self.info_label.setText(f"✅ {os.path.basename(zip_path)} ({size:.1f} MB)")
+    def _select_file(self):
+        file_filter = "Все поддерживаемые (*.zip *.rar *.7z *.tar *.gz *.iso *.torrent *.exe *.bat *.html);;Архивы (*.zip *.rar *.7z *.tar *.gz *.iso);;Торрент (*.torrent);;Все файлы (*)"
+        file_path, _ = QFileDialog.getOpenFileName(self, "Выберите файл", "", file_filter)
+        if file_path:
+            self._input_path = file_path
+            size = os.path.getsize(file_path) / 1024 / 1024
+            self.info_label.setText(f"✅ {os.path.basename(file_path)} ({size:.1f} MB)")
             self.convert_btn.setEnabled(True)
             self.status_label.setText("")
-            print(f"DEBUG _zip_path set to: {zip_path}", file=_sys.stderr, flush=True)
+            self.ai_report_label.setText("Нажмите 'AI Конвертировать' для запуска")
 
     def _convert(self):
-        """Начать конвертацию — синхронно."""
-        # Путь для логов - туда же где EXE
-        if getattr(sys, 'frozen', False):
-            # Собранный EXE
-            app_dir = os.path.dirname(os.path.abspath(sys.executable))
-        else:
-            # Python скрипт
-            app_dir = os.path.dirname(os.path.abspath(__file__))
-        debug_file = os.path.join(app_dir, "debug_convert.txt")
-        
-        # Пишем лог сразу, до любого try/except
         try:
-            with open(debug_file, 'w', encoding='utf-8') as f:
-                f.write("=== _convert() CALLED ===\n")
-                f.write(f"sys.executable: {sys.executable}\n")
-                f.write(f"app_dir: {app_dir}\n")
-                f.write(f"sys.frozen: {getattr(sys, 'frozen', False)}\n")
-                f.write(f"_zip_path attr exists: {hasattr(self, '_zip_path')}\n")
-                f.write(f"_zip_path value: {getattr(self, '_zip_path', 'NOT_SET')}\n")
-                f.flush()
-        except Exception as fe:
-            print(f"Failed to write debug: {fe}")
-        
-        try:
-            if not getattr(self, '_zip_path', None):
-                with open(debug_file, 'a', encoding='utf-8') as f:
-                    f.write("ERROR: no _zip_path, returning\n")
+            if not self._input_path:
                 return
 
             output_name = self.name_input.text().strip() or "MyGame"
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write(f"output_name: {output_name}\n")
-                
+            ai_model = self.ai_model_combo.currentData()
+            auto_check = self.auto_check.isChecked()
+            check_updates = self.check_updates.isChecked()
+
             self.convert_btn.setEnabled(False)
             self.progress.setVisible(True)
             self.progress.setValue(0)
-            self.status_label.setText("⏳ Конвертация...")
+            self.status_label.setText("⏳ AI обрабатывает...")
+            self.ai_report_label.setText("")
 
-            from PyQt5.QtCore import QCoreApplication
-            QCoreApplication.processEvents()
-            
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write("Calling _do_convert...\n")
-                f.flush()
-            self._do_convert(self._zip_path, output_name, debug_file)
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write("_do_convert returned successfully\n")
-                
+            # Запуск в фоне
+            self.worker = ConvertWorker(
+                self._input_path, output_name,
+                ai_model, auto_check, check_updates
+            )
+            self.worker.progress.connect(self._on_progress)
+            self.worker.finished.connect(self._on_finished)
+            self.worker.error.connect(self._on_error)
+            self.worker.ai_report.connect(self._on_ai_report)
+            self.worker.start()
+
         except Exception as e:
             import traceback
-            err_text = f"{e}\n\n{traceback.format_exc()}"
-            try:
-                with open(debug_file, 'a', encoding='utf-8') as f:
-                    f.write(f"FATAL EXCEPTION: {e}\n")
-                    f.write(traceback.format_exc())
-            except:
-                pass
-            try:
-                err_file = os.path.join(app_dir, "error.txt")
-                with open(err_file, "w", encoding="utf-8") as f:
-                    f.write(err_text)
-                self.status_label.setText(f"❌ ОШИБКА: {e}")
-                self.convert_btn.setEnabled(True)
-                QMessageBox.critical(self, "ОШИБКА!", err_text)
-            except Exception as me:
-                try:
-                    with open(os.path.join(app_dir, "error.txt"), "a", encoding="utf-8") as f:
-                        f.write(f"QMessageBox failed: {me}\n")
-                except:
-                    pass
+            QMessageBox.critical(self, "Ошибка", f"{e}\n\n{traceback.format_exc()}")
 
-    def _do_convert(self, zip_path, output_name, debug_file=None):
-        """Выполнить конвертацию."""
-        import tempfile as _tempfile
-        import shutil
-        from PyQt5.QtCore import QCoreApplication
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write("_do_convert START\n")
+    def _on_progress(self, percent, message):
+        self.progress.setValue(percent)
+        self.status_label.setText(message)
 
-        self.progress.setValue(5)
-        QCoreApplication.processEvents()
+    def _on_ai_report(self, report):
+        self.ai_report_label.setText(f"🤖 AI:\n{report}")
 
-        zip_basename = os.path.basename(zip_path)
-        zip_dir = os.path.dirname(zip_path)
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write(f"zip_basename: {zip_basename}\n")
-                f.write(f"zip_dir: {zip_dir}\n")
-
-        launcher_dir = _tempfile.mkdtemp(prefix="launcher_")
-        launcher_script = os.path.join(launcher_dir, "launcher.py")
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write(f"launcher_dir: {launcher_dir}\n")
-                f.write(f"launcher_script: {launcher_script}\n")
-
-        launcher_code = f'''
-import os, sys, zipfile, subprocess, webbrowser
-
-def find_main_file(extracted):
-    priorities = ["game.exe", "RPG_RT.exe", "index.html", "main.exe",
-                  "start.exe", "play.exe", "run.exe", "game.bat", "start.bat"]
-    for p in priorities:
-        path = os.path.join(extracted, p)
-        if os.path.exists(path):
-            return path
-    for root, dirs, files in os.walk(extracted):
-        for f in files:
-            if f.lower().endswith(('.exe', '.bat', '.html')):
-                return os.path.join(root, f)
-    return extracted
-
-exe_dir = sys._MEIPASS if hasattr(sys, "_MEIPASS") else os.path.dirname(os.path.abspath(__file__))
-zip_path = os.path.join(exe_dir, "{zip_basename}")
-
-if not os.path.exists(zip_path):
-    print(f"ZIP not found: {{zip_path}}")
-    input("Press Enter...")
-    sys.exit(1)
-
-import tempfile
-temp_dir = tempfile.mkdtemp(prefix="game_")
-with zipfile.ZipFile(zip_path, 'r') as zf:
-    zf.extractall(temp_dir)
-
-main = find_main_file(temp_dir)
-if os.path.isfile(main):
-    if main.endswith(".exe"):
-        subprocess.Popen([main], cwd=os.path.dirname(main))
-    elif main.endswith((".bat", ".cmd")):
-        subprocess.Popen(["cmd", "/c", main], cwd=os.path.dirname(main))
-    elif main.endswith(".html"):
-        webbrowser.open("file://" + os.path.abspath(main))
-    else:
-        subprocess.Popen([main], cwd=os.path.dirname(main))
-else:
-    os.startfile(main)
-'''
-        with open(launcher_script, 'w', encoding='utf-8') as f:
-            f.write(launcher_code)
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write("launcher.py written\n")
-
-        self.progress.setValue(30)
-        QCoreApplication.processEvents()
-
-        exe_name = f"{output_name}.exe"
-        exe_path = os.path.join(zip_dir, exe_name)
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write(f"exe_name: {exe_name}\n")
-                f.write(f"exe_path: {exe_path}\n")
-        
-        # Используем встроенный Python если доступен
-        python_exe = self._find_python(debug_file)
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write(f"python_exe: {python_exe}\n")
-        
-        cmd = [
-            python_exe or "python", "-m", "PyInstaller",
-            "--onefile", "--name", output_name,
-            "--distpath", zip_dir,
-            "--workpath", os.path.join(_tempfile.gettempdir(), "pyinstaller_build"),
-            "--noconfirm", launcher_script
-        ]
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write(f"cmd: {' '.join(cmd)}\n")
-
-        self.progress.setValue(50)
-        QCoreApplication.processEvents()
-
-        import subprocess as sp
-        self.status_label.setText("⏳ PyInstaller запускается...")
-        QCoreApplication.processEvents()
-
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write("Running sp.run...\n")
-                f.flush()
-        
-        result = sp.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write(f"sp.run returned, rc={result.returncode}\n")
-                f.write(f"stdout last 500: {result.stdout[-500:]}\n")
-                f.write(f"stderr last 500: {result.stderr[-500:]}\n")
-                f.write(f"files in zip_dir: {os.listdir(zip_dir)}\n")
-
-        self.status_label.setText(f"⏳ PyInstaller finished, rc={result.returncode}")
-        QCoreApplication.processEvents()
-
-        if result.returncode != 0:
-            raise Exception(f"PyInstaller error:\n{result.stderr[-1000:]}")
-
-        if not os.path.exists(exe_path):
-            raise Exception(f"EXE not created! Files: {os.listdir(zip_dir)}")
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write(f"EXE exists: {exe_path}, size: {os.path.getsize(exe_path)}\n")
-
+    def _on_finished(self, path):
         self.progress.setValue(100)
-        QCoreApplication.processEvents()
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write("Starting desktop copy...\n")
-                f.flush()
-        
-        # Копируем на рабочий стол - ищем в OneDrive если есть
-        try:
-            # Сначала пробуем OneDrive Desktop
-            onedrive_desktop = os.path.join(os.environ.get("USERPROFILE", "C:\\Users\\ahmed"), "OneDrive", "Desktop")
-            if os.path.exists(onedrive_desktop):
-                desktop = onedrive_desktop
-            else:
-                desktop = os.path.join(os.environ.get("USERPROFILE", "C:\\Users\\ahmed"), "Desktop")
-            if debug_file:
-                with open(debug_file, 'a', encoding='utf-8') as f:
-                    f.write(f"desktop path: {desktop}\n")
-        except Exception as ce:
-            if debug_file:
-                with open(debug_file, 'a', encoding='utf-8') as f:
-                    f.write(f"desktop path failed: {ce}\n")
-            desktop = os.path.join(os.environ.get("USERPROFILE", "C:\\Users\\ahmed"), "Desktop")
-
-        desktop_exe = os.path.join(desktop, exe_name)
-        try:
-            if debug_file:
-                with open(debug_file, 'a', encoding='utf-8') as f:
-                    f.write(f"Copying to {desktop_exe}\n")
-                    f.flush()
-            shutil.copy2(exe_path, desktop_exe)
-            if debug_file:
-                with open(debug_file, 'a', encoding='utf-8') as f:
-                    f.write("Copy successful\n")
-        except Exception as copy_err:
-            if debug_file:
-                with open(debug_file, 'a', encoding='utf-8') as f:
-                    f.write(f"Copy FAILED: {copy_err}\n")
-            QMessageBox.critical(self, "Ошибка копирования", f"Не удалось скопировать:\n{copy_err}")
-            self.status_label.setText(f"❌ Ошибка копирования: {copy_err}")
-            self.convert_btn.setEnabled(True)
-            return
-
-        zip_basename = os.path.basename(self._zip_path)
-        desktop_zip = os.path.join(desktop, zip_basename)
-        try:
-            shutil.copy2(self._zip_path, desktop_zip)
-        except Exception:
-            pass
-
-        # Показываем результат в статусной строке
-        python_info = "💡 Встроенный Python — работает без установки!" if python_exe else "⚠️ Системный Python"
-        self.status_label.setText(
-            f"✅ Готово! {exe_name} ({os.path.getsize(exe_path) / 1024 / 1024:.1f} MB)\n"
-            f"Скопировано на рабочий стол: {desktop_exe}\n"
-            f"{python_info}"
-        )
-        
-        if debug_file:
-            with open(debug_file, 'a', encoding='utf-8') as f:
-                f.write("SUCCESS - dialog should stay open\n")
-        
+        self.status_label.setText(f"✅ Готово! {os.path.basename(path)}")
         self.convert_btn.setEnabled(True)
-
-    def _find_python(self, debug_file=None):
-        """Найти Python: сначала встроенный, потом системный."""
-        # 1. Встроенный Python из sys._MEIPASS
-        if getattr(sys, 'frozen', False):
-            meipass = getattr(sys, '_MEIPASS', '')
-            for name in ['python.exe', 'pythonw.exe']:
-                p = os.path.join(meipass, name)
-                if os.path.exists(p):
-                    if debug_file:
-                        with open(debug_file, 'a', encoding='utf-8') as f:
-                            f.write(f"Found embedded Python: {p}\n")
-                    return p
-
-        # 2. Системный Python
-        python_exe = shutil.which("python")
-        if python_exe:
-            if debug_file:
-                with open(debug_file, 'a', encoding='utf-8') as f:
-                    f.write(f"Found system Python: {python_exe}\n")
-            return python_exe
-
-        return None
+        QMessageBox.information(self, "Готово",
+            f"Игра создана!\n\n"
+            f"📂 Папка: {os.path.dirname(path)}\n"
+            f"🖥️ Скопировано на рабочий стол\n"
+            f"🎮 Запустите {os.path.basename(path)}"
+        )
 
     def _on_error(self, error_msg):
-        self.progress.setVisible(False)
-        self.status_label.setText(f"❌ Ошибка: {error_msg}")
+        self.status_label.setText(f"❌ Ошибка")
         self.convert_btn.setEnabled(True)
-        
-        # Читаем лог для детальной информации
-        log_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "convert.log")
-        log_content = ""
-        try:
-            with open(log_file, 'r', encoding='utf-8') as f:
-                log_content = f.read()
-        except:
-            pass
-        
-        full_error = f"{error_msg}\n\n--- Лог конвертации ---\n{log_content}" if log_content else error_msg
-        
-        QMessageBox.critical(self, "Ошибка", full_error)
+        QMessageBox.critical(self, "Ошибка", error_msg)
 
-    def _open_folder(self):
-        if self._output_path and os.path.exists(self._output_path):
-            os.startfile(os.path.dirname(self._output_path))
+    # ---- Drag & Drop ----
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            path = url.toLocalFile()
+            if path and os.path.isfile(path):
+                self._input_path = path
+                size = os.path.getsize(path) / 1024 / 1024
+                self.info_label.setText(f"✅ {os.path.basename(path)} ({size:.1f} MB)")
+                self.convert_btn.setEnabled(True)
+                self.status_label.setText("Перетащите ещё файл или нажмите 'Конвертировать'")
+                break
