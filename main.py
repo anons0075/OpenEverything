@@ -28,6 +28,7 @@ sys.excepthook = excepthook
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtGui import QFont, QPalette, QColor, QIcon
 from PyQt5.QtCore import Qt
+from gui.main_window import MainWindow
 
 
 def main():
@@ -58,7 +59,6 @@ def main():
         app.setFont(font)
 
         # Заголовок окна
-        from gui.main_window import MainWindow
         window = MainWindow()
         window.show()
         print("Окно открыто!")
